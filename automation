@@ -1,0 +1,172 @@
+param(
+    $To = "Stephen.mutui@absa.africa",
+    $Cc = "Stephen.mutui@absa.africa;Stephen.mutui@absa.africa",
+    $Subject = "GTDD Daily Data"
+)
+
+# --------------------------------------------------
+# API CONFIGURATION
+# --------------------------------------------------
+
+$ApiUrl = "http://keubdcmapp0005.corp.dsarena.com:8000/api/log-process/"
+
+$ProcessName = "Credit reward point redemption"
+$ProcessDescription = "Runs GTDD macro and send  emails to BA automation "
+$BusinessUnit = "CONTACT CENTER -Trial_API TEST "
+
+$StartTime = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss")
+
+# --------------------------------------------------
+# PATH CONFIGURATION
+# --------------------------------------------------
+
+$JarPath = "C:\Users\AB041VV\OneDrive - Absa\Desktop\GTTD_Macro_V_1.1.jar"
+$GtddFolder = "C:\Users\AB041VV\OneDrive - Absa\Pictures\Documents\Macro\GTDD"
+$Desktop = [Environment]::GetFolderPath("Desktop")
+
+# --------------------------------------------------
+# RUN JAVA MACRO
+# --------------------------------------------------
+
+Start-Process java `
+    -ArgumentList "-jar `"$JarPath`"" `
+    -WindowStyle Minimized `
+    -Wait
+
+# --------------------------------------------------
+# WAIT FOR EXCEL OUTPUT
+# --------------------------------------------------
+
+$today = Get-Date -Format "ddMMyyyy"
+$excelFile = $null
+
+for ($i = 0; $i -lt 20; $i++) {
+
+    $excelFile = Get-ChildItem $Desktop `
+        -Filter "GTDD_Data_$today*.xlsx" `
+        -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+
+    if ($excelFile) { break }
+
+    Start-Sleep -Seconds 3
+}
+
+if (!$excelFile) {
+    Write-Host "Excel output not found."
+    exit
+}
+
+# --------------------------------------------------
+# COUNT EXCEL ROWS
+# --------------------------------------------------
+
+$excel = New-Object -ComObject Excel.Application
+$excel.Visible = $false
+
+$workbook = $excel.Workbooks.Open($excelFile.FullName)
+$sheet = $workbook.Worksheets.Item(1)
+
+$excelRowCount = [Math]::Max(($sheet.UsedRange.Rows.Count - 1),0)
+
+$workbook.Close($false)
+$excel.Quit()
+
+[System.Runtime.Interopservices.Marshal]::ReleaseComObject($excel) | Out-Null
+
+Write-Host "Excel Rows: $excelRowCount"
+
+# --------------------------------------------------
+# GET LATEST TXT FILE
+# --------------------------------------------------
+
+$txtFile = Get-ChildItem $GtddFolder `
+    -Filter "*.txt" `
+    -File |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+
+if (!$txtFile) {
+    Write-Host "No TXT file found."
+    exit
+}
+
+# --------------------------------------------------
+# RENAME TXT FILE
+# --------------------------------------------------
+
+$timestamp = Get-Date -Format "ddMMyyyy_HHmmss"
+$newTxtName = "KEN_PROD_REWA_$timestamp.txt"
+$newTxtPath = Join-Path $GtddFolder $newTxtName
+
+Rename-Item $txtFile.FullName $newTxtPath -Force
+$txtFile = Get-Item $newTxtPath
+
+# --------------------------------------------------
+# COUNT TXT ROWS
+# --------------------------------------------------
+
+$txtCount = [Math]::Max(([System.IO.File]::ReadLines($txtFile.FullName).Count - 1),0)
+
+Write-Host "TXT Rows: $txtCount"
+
+# --------------------------------------------------
+# EMAIL BODY
+# --------------------------------------------------
+
+$Body = @"
+Hi BA,
+
+Kindly approve.
+
+Entries : $excelRowCount
+
+Regards,
+"@
+
+# --------------------------------------------------
+# CREATE OUTLOOK EMAIL
+# --------------------------------------------------
+
+$outlook = New-Object -ComObject Outlook.Application
+$mail = $outlook.CreateItem(0)
+
+$mail.To = $To
+$mail.CC = $Cc
+$mail.Subject = $Subject
+$mail.Body = $Body
+
+$mail.Attachments.Add($excelFile.FullName)
+$mail.Attachments.Add($txtFile.FullName)
+
+$mail.Recipients.ResolveAll()
+
+# --------------------------------------------------
+# SEND EMAIL
+# --------------------------------------------------
+
+$mail.Send()
+
+# --------------------------------------------------
+# SEND API RECORD
+# --------------------------------------------------
+
+$EndTime = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss")
+
+$ApiBody = @{
+    process_name        = $ProcessName
+    process_description = $ProcessDescription
+    business_unit       = $BusinessUnit
+    start_time          = $StartTime
+    end_time            = $EndTime
+    status              = "2"
+    exception_reason    = $null
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+    -Uri $ApiUrl `
+    -Method Post `
+    -Body $ApiBody `
+    -ContentType "application/json" `
+    -UseDefaultCredentials
